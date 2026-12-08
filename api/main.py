@@ -1,4 +1,5 @@
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI, HTTPException
+from api.security import rate_limit, require_api_key
 from api.storage import FallbackRedis
 from playwright.sync_api import sync_playwright, TimeoutError as PlaywrightTimeoutError
 from bs4 import BeautifulSoup
@@ -8,6 +9,7 @@ import random
 from datetime import datetime, timezone
 import logging
 import os
+import threading
 
 # Configuración de Logging
 logging.basicConfig(level=logging.INFO)
@@ -16,6 +18,9 @@ logger = logging.getLogger(__name__)
 # Inicializar FastAPI y Redis (local primero; Upstash solo si el local falla, ver api/storage.py)
 app = FastAPI()
 redis = FallbackRedis()
+
+# Solo un scraping a la vez: cada uno lanza un Chromium (~cientos de MB de RAM y hasta minutos de CPU)
+_cron_lock = threading.Lock()
 
 # Tiempo máximo para que Cloudflare resuelva el challenge y aparezca la tabla de tasas
 CHALLENGE_TIMEOUT_MS = 180000
@@ -534,7 +539,7 @@ async def health():
     """
     return {"status": "ok"}
 
-@app.get("/api/data")
+@app.get("/api/data", dependencies=[Depends(rate_limit), Depends(require_api_key)])
 def get_data():
     """
     Retrieves data from Upstash Redis.
@@ -550,11 +555,23 @@ def get_data():
     except Exception as e:
         return {"error": str(e)}
 
-@app.get("/api/cron")
+@app.get("/api/cron", dependencies=[Depends(require_api_key)])
 def job_execution():
     """
     This function is called periodically by the cron service of docker-compose.yaml.
-    It runs the scraper, extracts data, and stores it in Upstash Redis.
+    Requires the X-API-Key header. Only one scraping runs at a time: if one is already
+    in progress it answers 409 instead of launching another Chromium.
+    """
+    if not _cron_lock.acquire(blocking=False):
+        raise HTTPException(status_code=409, detail="Ya hay un scraping en curso")
+    try:
+        return _run_cron_job()
+    finally:
+        _cron_lock.release()
+
+def _run_cron_job():
+    """
+    Runs the scraper, extracts data, and stores it in Redis.
     """
     url = "https://eltoque.com"
     
