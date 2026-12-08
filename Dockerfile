@@ -43,5 +43,10 @@ COPY . .
 # Exponemos el puerto 8000 (FastAPI default)
 EXPOSE 8000
 
+# Healthcheck para despliegue solo con Dockerfile. Con docker-compose.yaml (Coolify) el
+# healthcheck del servicio "app" tiene prioridad sobre este. wget ya viene instalado arriba.
+HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 \
+    CMD wget -q -O /dev/null http://127.0.0.1:8000/health || exit 1
+
 # Comando para ejecutar la app
 CMD ["uvicorn", "api.main:app", "--host", "0.0.0.0", "--port", "8000"]

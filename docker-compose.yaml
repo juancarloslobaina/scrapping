@@ -1,8 +1,11 @@
 # Despliegue en Coolify (build pack: Docker Compose).
 #
+# Redis: la app usa primero el servicio "redis" de este compose (REDIS_URL) y solo recurre a
+# Upstash si el local falla. Ver api/storage.py.
+#
 # Variables a definir en Coolify (Environment Variables):
-#   UPSTASH_REDIS_REST_URL     (obligatoria)
-#   UPSTASH_REDIS_REST_TOKEN   (obligatoria)
+#   UPSTASH_REDIS_REST_URL     (opcional: respaldo cuando el Redis local no funciona)
+#   UPSTASH_REDIS_REST_TOKEN   (opcional: respaldo cuando el Redis local no funciona)
 #   CRON_INTERVAL_SECONDS      (opcional, por defecto 1800 = cada 30 min)
 #
 # Dominio: en Coolify asigna el dominio al servicio "app" con el puerto 8000.
@@ -19,18 +22,35 @@ services:
     shm_size: "1gb"
     # PID 1 real que recoge los procesos zombi que deja Chromium entre ejecuciones
     init: true
+    # Sin depends_on del redis a proposito: si el Redis local no arranca, la app debe levantar igual
+    # y usar Upstash como respaldo.
     environment:
-      UPSTASH_REDIS_REST_URL: ${UPSTASH_REDIS_REST_URL:?Define UPSTASH_REDIS_REST_URL}
-      UPSTASH_REDIS_REST_TOKEN: ${UPSTASH_REDIS_REST_TOKEN:?Define UPSTASH_REDIS_REST_TOKEN}
+      REDIS_URL: redis://redis:6379/0
+      UPSTASH_REDIS_REST_URL: ${UPSTASH_REDIS_REST_URL:-}
+      UPSTASH_REDIS_REST_TOKEN: ${UPSTASH_REDIS_REST_TOKEN:-}
     expose:
       - "8000"
     healthcheck:
-      # /openapi.json no toca Redis ni lanza el scraper
-      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8000/openapi.json"]
+      # /health no toca Redis ni lanza el scraper (ver api/main.py)
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8000/health"]
       interval: 30s
       timeout: 10s
       retries: 5
       start_period: 20s
+
+  # Redis local. appendonly + volumen para que los datos sobrevivan a reinicios/redeploys.
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 5s
 
   # Reemplaza al cron de Vercel: llama a /api/cron de la app por la red interna cada
   # CRON_INTERVAL_SECONDS. Cada llamada lanza un Chromium (~20-30 s), asi que no lo bajes de unos minutos.
@@ -51,3 +71,6 @@ services:
           echo
           sleep "$$CRON_INTERVAL_SECONDS"
         done
+
+volumes:
+  redis-data:
