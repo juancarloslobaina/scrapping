@@ -1,5 +1,5 @@
 from fastapi import FastAPI
-from upstash_redis import Redis
+from api.storage import FallbackRedis
 from playwright.sync_api import sync_playwright, TimeoutError as PlaywrightTimeoutError
 from bs4 import BeautifulSoup
 import json
@@ -13,9 +13,9 @@ import os
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
-# Inicializar FastAPI y Redis
+# Inicializar FastAPI y Redis (local primero; Upstash solo si el local falla, ver api/storage.py)
 app = FastAPI()
-redis = Redis.from_env()
+redis = FallbackRedis()
 
 # Tiempo máximo para que Cloudflare resuelva el challenge y aparezca la tabla de tasas
 CHALLENGE_TIMEOUT_MS = 180000
@@ -521,6 +521,18 @@ def extract_currency_data(html):
     }
 
 # --- Endpoints de la API ---
+
+@app.get("/health")
+async def health():
+    """
+    Healthcheck para Coolify / Docker.
+
+    Es deliberadamente liviano: no consulta Redis ni lanza el navegador. Coolify lo
+    invoca cada pocos segundos y un PING a Upstash en cada chequeo consumiría la cuota
+    diaria. Al ser async corre en el event loop, así que responde aunque /api/cron
+    tenga el threadpool ocupado con un scraping largo.
+    """
+    return {"status": "ok"}
 
 @app.get("/api/data")
 def get_data():
