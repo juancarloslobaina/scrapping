@@ -1,0 +1,11 @@
+# No meter secretos ni basura en la imagen (el Dockerfile hace COPY . .)
+.env
+.env.*
+.git
+.gitignore
+.claude
+**/__pycache__
+*.pyc
+.venv
+venv
+docker-compose.yaml
