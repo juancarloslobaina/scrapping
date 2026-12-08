@@ -1,0 +1,53 @@
+# Despliegue en Coolify (build pack: Docker Compose).
+#
+# Variables a definir en Coolify (Environment Variables):
+#   UPSTASH_REDIS_REST_URL     (obligatoria)
+#   UPSTASH_REDIS_REST_TOKEN   (obligatoria)
+#   CRON_INTERVAL_SECONDS      (opcional, por defecto 1800 = cada 30 min)
+#
+# Dominio: en Coolify asigna el dominio al servicio "app" con el puerto 8000.
+# No se publica ningun puerto en el host; Coolify (Traefik) enruta al contenedor.
+
+services:
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    # Chromium usa /dev/shm y Docker lo limita a 64 MB por defecto: con paginas pesadas se cae con
+    # "Target crashed". Con 1 GB no hay problema.
+    shm_size: "1gb"
+    # PID 1 real que recoge los procesos zombi que deja Chromium entre ejecuciones
+    init: true
+    environment:
+      UPSTASH_REDIS_REST_URL: ${UPSTASH_REDIS_REST_URL:?Define UPSTASH_REDIS_REST_URL}
+      UPSTASH_REDIS_REST_TOKEN: ${UPSTASH_REDIS_REST_TOKEN:?Define UPSTASH_REDIS_REST_TOKEN}
+    expose:
+      - "8000"
+    healthcheck:
+      # /openapi.json no toca Redis ni lanza el scraper
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8000/openapi.json"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 20s
+
+  # Reemplaza al cron de Vercel: llama a /api/cron de la app por la red interna cada
+  # CRON_INTERVAL_SECONDS. Cada llamada lanza un Chromium (~20-30 s), asi que no lo bajes de unos minutos.
+  cron:
+    image: curlimages/curl:8.11.1
+    restart: unless-stopped
+    depends_on:
+      app:
+        condition: service_healthy
+    environment:
+      CRON_INTERVAL_SECONDS: ${CRON_INTERVAL_SECONDS:-1800}
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        while true; do
+          echo "[cron] $$(date -u +%FT%TZ) llamando a /api/cron"
+          curl -sS --max-time 300 http://app:8000/api/cron || echo "[cron] fallo la llamada"
+          echo
+          sleep "$$CRON_INTERVAL_SECONDS"
+        done

@@ -5,6 +5,7 @@ from bs4 import BeautifulSoup
 import json
 import time
 import random
+from datetime import datetime, timezone
 import logging
 import os
 
@@ -18,6 +19,16 @@ redis = Redis.from_env()
 
 # Tiempo máximo para que Cloudflare resuelva el challenge y aparezca la tabla de tasas
 CHALLENGE_TIMEOUT_MS = 180000
+
+# Flags para que Chromium use poca memoria en instancias pequeñas (p. ej. Render free: 512 MB)
+CHROMIUM_LOW_MEMORY_ARGS = [
+    '--disable-dev-shm-usage',
+    '--disable-gpu',
+    '--disable-extensions',
+    '--disable-background-networking',
+    '--mute-audio',
+    '--blink-settings=imagesEnabled=false',
+]
 
 # --- Lógica del Scraper (Turnstile Bypass y Extracción) ---
 
@@ -301,8 +312,12 @@ def intelligent_turnstile_bypass(url):
     """Enfoque más inteligente para bypass"""
     
     with sync_playwright() as p:
-        # headless=True es importante para Vercel
-        browser = p.chromium.launch(headless=True)
+        # headless=True es obligatorio en contenedores (sin pantalla).
+        # En contenedores con poca RAM, Chromium se cae ("Target crashed") al cargar la página real:
+        # --disable-dev-shm-usage evita el límite de 64 MB de /dev/shm de Docker y el resto de flags
+        # reducen memoria (sin GPU, sin extensiones, sin imágenes). NO interceptar peticiones con
+        # page.route: rompe el challenge de Cloudflare.
+        browser = p.chromium.launch(headless=True, args=CHROMIUM_LOW_MEMORY_ARGS)
         
         # Contexto con más configuración stealth
         context = browser.new_context(
@@ -526,7 +541,7 @@ def get_data():
 @app.get("/api/cron")
 def job_execution():
     """
-    This function is executed by the Vercel cron job.
+    This function is called periodically by the cron service of docker-compose.yaml.
     It runs the scraper, extracts data, and stores it in Upstash Redis.
     """
     url = "https://eltoque.com"
@@ -541,10 +556,13 @@ def job_execution():
             # 2. Extraer datos procesados
             data = extract_currency_data(content)
             
-            # 3. Guardar en Upstash Redis (Reemplaza save_to_json local)
-            redis.set("cron_data", json.dumps(data))
+            # 3. Guardar en Upstash Redis solo si hay monedas: un scrape vacío (p. ej. página de
+            # challenge de Cloudflare) no debe pisar los últimos datos buenos
+            if data.get("monedas"):
+                data["scraped_at"] = datetime.now(timezone.utc).isoformat()
+                redis.set("cron_data", json.dumps(data))
 
-            logger.info(f"Cron ejecutado exitosamente. {len(data.get('monedas', []))} monedas procesadas.")
+            logger.info(f"Cron ejecutado. {len(data.get('monedas', []))} monedas procesadas.")
             result = {
                 "message": "Cron executed successfully",
                 "status": "success",
@@ -554,6 +572,8 @@ def job_execution():
 
             # Sin monedas: reportar qué página llegó y guardar el HTML 24h para revisarlo
             if not data.get("monedas"):
+                result["message"] = "No currencies extracted; previous data kept"
+                result["status"] = "error"
                 diagnostico = describe_page(content)
                 logger.warning(f"No se extrajeron monedas. Diagnóstico: {json.dumps(diagnostico, ensure_ascii=False)}")
                 try:
