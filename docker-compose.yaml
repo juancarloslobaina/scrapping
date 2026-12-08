@@ -4,6 +4,9 @@
 # Upstash si el local falla. Ver api/storage.py.
 #
 # Variables a definir en Coolify (Environment Variables):
+#   API_KEY                    (OBLIGATORIA: protege /api/data y /api/cron con la cabecera X-API-Key;
+#                               genera una con: python -c "import secrets; print(secrets.token_urlsafe(32))")
+#   RATE_LIMIT_PER_MINUTE      (opcional, por defecto 60 peticiones/minuto por IP en /api/data)
 #   UPSTASH_REDIS_REST_URL     (opcional: respaldo cuando el Redis local no funciona)
 #   UPSTASH_REDIS_REST_TOKEN   (opcional: respaldo cuando el Redis local no funciona)
 #   CRON_INTERVAL_SECONDS      (opcional, por defecto 1800 = cada 30 min)
@@ -26,6 +29,8 @@ services:
     # y usar Upstash como respaldo.
     environment:
       REDIS_URL: redis://redis:6379/0
+      API_KEY: ${API_KEY:?API_KEY es obligatoria}
+      RATE_LIMIT_PER_MINUTE: ${RATE_LIMIT_PER_MINUTE:-60}
       UPSTASH_REDIS_REST_URL: ${UPSTASH_REDIS_REST_URL:-}
       UPSTASH_REDIS_REST_TOKEN: ${UPSTASH_REDIS_REST_TOKEN:-}
     expose:
@@ -62,6 +67,7 @@ services:
         condition: service_healthy
     environment:
       CRON_INTERVAL_SECONDS: ${CRON_INTERVAL_SECONDS:-1800}
+      API_KEY: ${API_KEY:?API_KEY es obligatoria}
     healthcheck:
       # Coolify combina el estado de todos los contenedores del compose: uno sin healthcheck deja
       # la app entera como "no healthcheck". Aqui comprobamos que el cron llega a la app por la red interna.
@@ -75,7 +81,7 @@ services:
       - |
         while true; do
           echo "[cron] $$(date -u +%FT%TZ) llamando a /api/cron"
-          curl -sS --max-time 300 http://app:8000/api/cron || echo "[cron] fallo la llamada"
+          curl -sS --max-time 300 -H "X-API-Key: $$API_KEY" http://app:8000/api/cron || echo "[cron] fallo la llamada"
           echo
           sleep "$$CRON_INTERVAL_SECONDS"
         done
